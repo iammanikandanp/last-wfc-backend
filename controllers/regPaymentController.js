@@ -144,12 +144,17 @@ export const createRegPayment = async (req, res) => {
       }
     }
 
+    const { durationStr } = calculateDurationFromDates(finalMemberStartDate, finalMemberEndDate);
+    const nextStatus = (member.isOnHold || member.status === "hold")
+      ? "hold"
+      : computeMembershipStatus(finalMemberStartDate, finalMemberEndDate, member);
+
     await Registration.findByIdAndUpdate(registrationId, {
       endDate:   finalMemberEndDate,
       startDate: finalMemberStartDate,
       packages:  pkg,
-      status:    "active",
-      ...(duration ? { duration: String(duration) } : {}),
+      status:    nextStatus,
+      ...(duration ? { duration: String(duration) } : (durationStr ? { duration: durationStr } : {})),
     });
 
     // Reflect the amount actually collected as Income → Admission
@@ -299,14 +304,36 @@ export const updateRegPayment = async (req, res) => {
       (before.startDate && finalStartDate && toLocalDateStr(before.startDate) !== toLocalDateStr(finalStartDate)) ||
       (before.endDate && finalEndDate && toLocalDateStr(before.endDate) !== toLocalDateStr(finalEndDate));
 
+    const detailsChanged =
+      datesChanged ||
+      (req.body.package !== undefined && finalPackage !== before.package) ||
+      (req.body.amount !== undefined && Number(req.body.amount) !== Number(before.amount)) ||
+      (req.body.discount !== undefined && Number(req.body.discount) !== Number(before.discount)) ||
+      (req.body.finalAmount !== undefined && Number(req.body.finalAmount) !== Number(before.finalAmount)) ||
+      (req.body.advanceAmount !== undefined && Number(req.body.advanceAmount) !== Number(before.advanceAmount)) ||
+      (req.body.paymentType !== undefined && req.body.paymentType !== before.paymentType) ||
+      (req.body.paymentMode !== undefined && req.body.paymentMode !== before.paymentMode);
+
+    const parsedIssuedDate = req.body.issuedDate ? parseLocalDate(toLocalDateStr(req.body.issuedDate)) : null;
+    const parsedNextDueDate = req.body.nextDueDate
+      ? parseLocalDate(toLocalDateStr(req.body.nextDueDate))
+      : (req.body.nextDueDate === null || req.body.nextDueDate === "" ? null : undefined);
+
+    // Preserve invoiceNo and paymentHistory unless intentionally untouched
+    const safeBody = { ...req.body };
+    delete safeBody.invoiceNo;
+    delete safeBody.paymentHistory;
+
     // 3. Update payment document
     const paymentUpdatePayload = {
-      ...req.body,
+      ...safeBody,
       ...(finalStartDate ? { startDate: finalStartDate } : {}),
       ...(finalEndDate ? { endDate: finalEndDate } : {}),
+      ...(parsedIssuedDate ? { issuedDate: parsedIssuedDate } : {}),
+      ...(parsedNextDueDate !== undefined ? { nextDueDate: parsedNextDueDate } : {}),
       ...(finalPackage ? { package: finalPackage } : {}),
       ...(finalDuration !== undefined ? { duration: finalDuration } : {}),
-      ...(datesChanged && !req.body.pdfUrl ? { pdfUrl: "" } : {}),
+      ...(detailsChanged && !req.body.pdfUrl ? { pdfUrl: "" } : {}),
     };
 
     const payment = await RegPayment.findByIdAndUpdate(

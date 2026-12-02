@@ -7,6 +7,7 @@ import { HealthRecord } from "../models/HealthRecord.js";
 import { ProgressPhotoSession } from "../models/ProgressPhotoSession.js";
 import { moveToRecycleBin } from "../utils/recycle.js";
 import { resumeMemberHold } from "./memberHoldController.js";
+import { computeMembershipStatus } from "../utils/helpers.js";
 
 // ── Register ──────────────────────────────────────────────────────────────────
 export const register = async (req, res) => {
@@ -67,14 +68,24 @@ export const register = async (req, res) => {
       hashedPassword = await bcrypt.hash(formattedDOB, salt);
     }
 
+    const initialStatus = endDate
+      ? computeMembershipStatus(startDate, endDate)
+      : "new";
+
     const newUser = new Registration({
       name, age, gender, emails, height, weight, bmi, bloodGroup,
       issues, description, profession, phone, address, pincode,
-      packages, duration, services, startDate, endDate,
+      packages: packages || "",
+      duration: duration || "",
+      services,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
       bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,
-      statusLevel, goal,
+      statusLevel,
+      status: initialStatus,
+      goal,
       images: { profileImage, frontBodyImage, sideBodyImage, backBodyImage },
       phone: normalizedPhone,
       dateOfBirth: formattedDOB,
@@ -280,7 +291,11 @@ export const updatereg = async (req, res) => {
       phone: finalPhone,
       address: finalAddress,
       pincode: finalPincode,
-      packages, duration, services, startDate, endDate,
+      packages: packages !== undefined ? packages : existing.packages,
+      duration: duration !== undefined ? duration : existing.duration,
+      services: services !== undefined ? services : existing.services,
+      startDate: startDate !== undefined ? (startDate || undefined) : existing.startDate,
+      endDate: endDate !== undefined ? (endDate || undefined) : existing.endDate,
       bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,

@@ -212,10 +212,10 @@ export const computeMembershipStatus = (startDate, endDate, member = null) => {
     endDate = startDate;
   }
   if (member?.isOnHold || member?.status === 'hold') return "hold";
-  if (!startDate && !endDate) return "pending";
-  if (!endDate) return "active";
+  if (!startDate && !endDate) return "new";
+  if (!endDate) return "new";
   const diffDays = getCalendarDiffDays(endDate);
-  if (diffDays === null) return "pending";
+  if (diffDays === null) return "new";
   if (diffDays < 0) return "expired";
   if (diffDays <= 7) return "expiring";
   return "active";

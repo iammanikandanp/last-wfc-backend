@@ -26,7 +26,7 @@ images: {
   },
   bloodGroup: { type: String,   },
   statusLevel: { type: String,   },
-  status: { type: String, enum: ["pending","active","expiring","expired","blocked","hold"], default: "active" },
+  status: { type: String, enum: ["new","pending","active","expiring","expired","blocked","hold"], default: "new" },
   isTop10: { type: Boolean, default: false },
   goal: { type: String, default: "" },
   issues: { type: String },
