@@ -36,15 +36,20 @@ const regPaymentSchema = new mongoose.Schema(
     advanceAmount: { type: Number, default: 0 },  // amount paid now
     balanceAmount: { type: Number, default: 0 },  // remaining due
     transactionId: { type: String },
-    writtenOff:    { type: Boolean, default: false }, // balance permanently waived
-    writtenOffAt:  { type: Date },
+    writtenOff:           { type: Boolean, default: false }, // balance permanently waived
+    writtenOffAt:         { type: Date },
+    writtenOffAmount:     { type: Number, default: 0 },      // written-off balance preserved on restore
+    restoredFromWriteOff: { type: Boolean, default: false },
+    restoredAt:           { type: Date },
     nextDueDate:   { type: Date },
     dueDate:       { type: Date },
     paymentHistory: [
       {
         amount: { type: Number, required: true },
+        type: { type: String, enum: ["payment", "writeoff", "restore"], default: "payment" },
         paymentMode: { type: String, required: true },
         date: { type: Date, default: Date.now },
+        recordedAt: { type: Date, default: Date.now },
         recordedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
         note: { type: String, default: "" },
       }

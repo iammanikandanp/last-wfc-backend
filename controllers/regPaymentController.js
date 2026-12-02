@@ -324,15 +324,53 @@ export const updateRegPayment = async (req, res) => {
     delete safeBody.invoiceNo;
     delete safeBody.paymentHistory;
 
+    const touchesMembership =
+      req.body.startDate !== undefined ||
+      req.body.endDate !== undefined ||
+      req.body.package !== undefined ||
+      req.body.duration !== undefined;
+
+    // If marking as written off, preserve writtenOffAmount & record audit entry in paymentHistory
+    let historyPatch = {};
+    let writtenOffMeta = {};
+    if (req.body.writtenOff === true && !before.writtenOff) {
+      const woAmt = Number(before.balanceAmount || 0);
+      writtenOffMeta = {
+        writtenOffAmount: woAmt,
+        restoredFromWriteOff: false,
+      };
+      const nextHistory = Array.isArray(before.paymentHistory) ? [...before.paymentHistory] : [];
+      if (nextHistory.length === 0 && (before.advanceAmount || 0) > 0) {
+        nextHistory.push({
+          amount: Number(before.advanceAmount),
+          type: "payment",
+          paymentMode: before.paymentMode || "cash",
+          date: before.issuedDate || before.createdAt || new Date(),
+          note: "Initial payment",
+        });
+      }
+      nextHistory.push({
+        amount: 0,
+        type: "writeoff",
+        paymentMode: before.paymentMode || "cash",
+        date: new Date(),
+        recordedBy: req.user?._id,
+        note: `Balance of ₹${woAmt.toLocaleString("en-IN")} moved to Write-off`,
+      });
+      historyPatch = { paymentHistory: nextHistory };
+    }
+
     // 3. Update payment document
     const paymentUpdatePayload = {
       ...safeBody,
-      ...(finalStartDate ? { startDate: finalStartDate } : {}),
-      ...(finalEndDate ? { endDate: finalEndDate } : {}),
+      ...writtenOffMeta,
+      ...historyPatch,
+      ...(touchesMembership && finalStartDate ? { startDate: finalStartDate } : {}),
+      ...(touchesMembership && finalEndDate ? { endDate: finalEndDate } : {}),
       ...(parsedIssuedDate ? { issuedDate: parsedIssuedDate } : {}),
       ...(parsedNextDueDate !== undefined ? { nextDueDate: parsedNextDueDate } : {}),
-      ...(finalPackage ? { package: finalPackage } : {}),
-      ...(finalDuration !== undefined ? { duration: finalDuration } : {}),
+      ...(touchesMembership && finalPackage ? { package: finalPackage } : {}),
+      ...(touchesMembership && finalDuration !== undefined ? { duration: finalDuration } : {}),
       ...(detailsChanged && !req.body.pdfUrl ? { pdfUrl: "" } : {}),
     };
 
@@ -343,7 +381,7 @@ export const updateRegPayment = async (req, res) => {
     );
     if (!payment) return res.status(404).json({ success: false, message: 'Payment not found' });
 
-    // 4. Update the corresponding Registration (member) record
+    // 4. Update the corresponding Registration (member) record only when membership fields changed
     const regId = payment.registrationId || before.registrationId;
     let member = null;
     if (regId) {
@@ -353,7 +391,7 @@ export const updateRegPayment = async (req, res) => {
       member = await Registration.findOne({ phone: payment.memberPhone || before.memberPhone });
     }
 
-    if (member) {
+    if (member && touchesMembership) {
       const allPayments = await RegPayment.find({
         $or: [
           { registrationId: member._id },
@@ -495,8 +533,21 @@ export const collectPaymentInstallment = async (req, res) => {
       return res.status(404).json({ success: false, message: "Payment record not found" });
     }
 
-    const currentBalance = Number(payment.balanceAmount || 0);
-    if (currentBalance > 0 && paymentAmount > currentBalance) {
+    const currentBalance = Math.max(
+      0,
+      Number(
+        payment.balanceAmount !== undefined && payment.balanceAmount !== null
+          ? payment.balanceAmount
+          : ((Number(payment.finalAmount) || Number(payment.amount) || 0) - (Number(payment.advanceAmount) || 0))
+      )
+    );
+    if (currentBalance <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No outstanding balance remaining on this payment",
+      });
+    }
+    if (paymentAmount > currentBalance) {
       return res.status(400).json({
         success: false,
         message: `Payment amount (₹${paymentAmount.toLocaleString("en-IN")}) cannot exceed the remaining balance (₹${currentBalance.toLocaleString("en-IN")})`,
@@ -511,37 +562,81 @@ export const collectPaymentInstallment = async (req, res) => {
     if (!Array.isArray(payment.paymentHistory)) {
       payment.paymentHistory = [];
     }
+
+    // Idempotency guard: prevent accidental duplicate rapid double-submission within 5 seconds
+    const lastPaymentEntry = [...payment.paymentHistory]
+      .reverse()
+      .find(h => (h.type || "payment") === "payment" && Number(h.amount) > 0);
+    if (
+      lastPaymentEntry &&
+      Number(lastPaymentEntry.amount) === paymentAmount &&
+      lastPaymentEntry.paymentMode === normalizedMode &&
+      toLocalDateStr(lastPaymentEntry.date) === toLocalDateStr(parsedDate)
+    ) {
+      const lastTs = lastPaymentEntry.recordedAt ? new Date(lastPaymentEntry.recordedAt).getTime() : new Date(payment.updatedAt || 0).getTime();
+      if (Date.now() - lastTs < 5000) {
+        return res.status(409).json({
+          success: false,
+          message: "Duplicate payment collection prevented",
+        });
+      }
+    }
+
     if (payment.paymentHistory.length === 0 && (payment.advanceAmount || 0) > 0) {
       payment.paymentHistory.push({
         amount: Number(payment.advanceAmount),
+        type: "payment",
         paymentMode: payment.paymentMode || "cash",
         date: payment.issuedDate || payment.createdAt || new Date(),
+        recordedAt: payment.createdAt || new Date(),
         note: "Initial payment",
+      });
+    }
+
+    // 1b. If restoring from Write-off, preserve write-off amount & log restoration transaction once
+    const wasWrittenOff = Boolean(payment.writtenOff);
+    if (wasWrittenOff) {
+      const originalWriteOffAmt = Number(payment.writtenOffAmount) > 0 ? Number(payment.writtenOffAmount) : currentBalance;
+      payment.writtenOffAmount = originalWriteOffAmt;
+      payment.restoredFromWriteOff = true;
+      payment.restoredAt = new Date();
+      payment.writtenOff = false;
+
+      payment.paymentHistory.push({
+        amount: 0,
+        type: "restore",
+        paymentMode: normalizedMode,
+        date: parsedDate,
+        recordedAt: new Date(),
+        recordedBy: req.user?._id,
+        note: `Restored from Write-off (₹${originalWriteOffAmt.toLocaleString("en-IN")})`,
       });
     }
 
     // 2. Append new installment transaction
     payment.paymentHistory.push({
       amount: paymentAmount,
+      type: "payment",
       paymentMode: normalizedMode,
       date: parsedDate,
+      recordedAt: new Date(),
       recordedBy: req.user?._id,
-      note: note || "Additional payment collected",
+      note: note || (wasWrittenOff ? "Collected from restored write-off" : "Additional payment collected"),
     });
 
-    // 3. Update cumulative totals
+    // 3. Update cumulative totals (restore to normal Pending/Paid workflow)
     payment.advanceAmount = (Number(payment.advanceAmount) || 0) + paymentAmount;
     payment.balanceAmount = Math.max(0, (Number(payment.finalAmount) || Number(payment.amount) || 0) - payment.advanceAmount);
     payment.paymentMode = normalizedMode; // set latest payment mode
     payment.issuedDate = parsedDate;
+    payment.writtenOff = false;
 
     if (payment.balanceAmount === 0) {
       payment.paymentType = "full";
       payment.paymentStatus = "completed";
-      payment.writtenOff = false;
-      payment.writtenOffAt = null;
     } else {
       payment.paymentType = "partly";
+      payment.paymentStatus = "completed";
     }
 
     // Clear cached PDF invoice URL so any newly downloaded invoice reflects the updated paid balance
