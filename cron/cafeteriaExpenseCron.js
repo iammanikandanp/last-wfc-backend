@@ -2,72 +2,82 @@ import cron from "node-cron";
 import { CafeteriaStockRefill } from "../models/CafeteriaStockRefill.js";
 import { Expense } from "../models/Expense.js";
 import { ExpenseCategory } from "../models/ExpenseCategory.js";
-
-const getLocalDateString = (dateObj) => {
-  const opts = { timeZone: "Asia/Kolkata", year: 'numeric', month: '2-digit', day: '2-digit' };
-  const formatter = new Intl.DateTimeFormat('en-CA', opts);
-  return formatter.format(dateObj); // Returns YYYY-MM-DD
-};
+import { getLocalDateString, round2, withMemberLock } from "../utils/cafeteriaLedger.js";
 
 export const processDailyCafeteriaExpense = async (targetDateStr = null) => {
-  try {
-    const businessDate = targetDateStr || getLocalDateString(new Date());
+  const businessDate = targetDateStr || getLocalDateString(new Date());
 
-    // Calculate start and end of the business date in IST timezone
-    const startOfDay = new Date(`${businessDate}T00:00:00+05:30`);
-    const endOfDay = new Date(`${businessDate}T23:59:59.999+05:30`);
+  return withMemberLock(`exp:${businessDate}`, async () => {
+    try {
+      const startOfDay = new Date(`${businessDate}T00:00:00+05:30`);
+      const endOfDay = new Date(`${businessDate}T23:59:59.999+05:30`);
+      const expenseDate = new Date(`${businessDate}T12:00:00+05:30`);
+      const description = `Daily consolidated cafeteria stock refill expense for ${businessDate}`;
 
-    // Find all unposted refills from today only as requested
-    const unpostedRefills = await CafeteriaStockRefill.find({ 
-      expensePosted: false,
-      createdAt: { $gte: startOfDay, $lte: endOfDay }
-    });
-    
-    if (unpostedRefills.length === 0) {
-      console.log(`[CRON] No unposted cafeteria refills found for ${businessDate}. Skipping.`);
-      return;
-    }
+      const unpostedRefills = await CafeteriaStockRefill.find({
+        expensePosted: false,
+        createdAt: { $gte: startOfDay, $lte: endOfDay },
+      });
 
-    const totalExpense = unpostedRefills.reduce((sum, refill) => sum + (refill.totalRefillAmount || 0), 0);
+      if (unpostedRefills.length === 0) {
+        console.log(`[CRON] No unposted cafeteria refills found for ${businessDate}. Skipping.`);
+        return { businessDate, totalExpense: 0, skipped: true };
+      }
 
-    if (totalExpense <= 0) {
-      console.log(`[CRON] Total unposted refill amount is 0. Marking as posted. ${businessDate}`);
+      const totalExpense = round2(
+        unpostedRefills.reduce((sum, refill) => sum + Number(refill.totalRefillAmount ?? refill.totalCost ?? 0), 0)
+      );
+
+      if (totalExpense <= 0) {
+        console.log(`[CRON] Total unposted refill amount is 0. Marking as posted. ${businessDate}`);
+        await CafeteriaStockRefill.updateMany(
+          { _id: { $in: unpostedRefills.map((r) => r._id) } },
+          { $set: { expensePosted: true } }
+        );
+        return { businessDate, totalExpense: 0 };
+      }
+
+      let category = await ExpenseCategory.findOne({ name: { $regex: /cafeteria/i } });
+      if (!category) {
+        category = await ExpenseCategory.create({
+          name: "Cafeteria",
+          description: "Cafeteria stock and related expenses",
+        });
+      }
+
+      // Prevent duplicate daily Expense rows if invoked more than once for the same businessDate
+      let expenseDoc = await Expense.findOne({
+        title: "Cafeteria Stock Refill",
+        description,
+      });
+
+      if (expenseDoc) {
+        expenseDoc.amount = round2((expenseDoc.amount || 0) + totalExpense);
+        expenseDoc.date = expenseDate;
+        await expenseDoc.save();
+      } else {
+        expenseDoc = await Expense.create({
+          title: "Cafeteria Stock Refill",
+          description,
+          amount: totalExpense,
+          category: category._id,
+          paymentMethod: "cash",
+          date: expenseDate,
+        });
+      }
+
       await CafeteriaStockRefill.updateMany(
-        { _id: { $in: unpostedRefills.map(r => r._id) } },
+        { _id: { $in: unpostedRefills.map((r) => r._id) } },
         { $set: { expensePosted: true } }
       );
-      return;
+
+      console.log(`[CRON] Successfully processed Cafeteria Refill Expense for ${businessDate}: ₹${totalExpense}`);
+      return { businessDate, totalExpense, expenseId: expenseDoc._id };
+    } catch (error) {
+      console.error(`[CRON] Failed to process daily Cafeteria refill expense:`, error);
+      return null;
     }
-
-    // Ensure "Cafeteria" Expense Category exists
-    let category = await ExpenseCategory.findOne({ name: { $regex: /cafeteria/i } });
-    if (!category) {
-      category = await ExpenseCategory.create({
-        name: "Cafeteria",
-        description: "Cafeteria stock and related expenses"
-      });
-    }
-
-    // Create ONE single expense record
-    await Expense.create({
-      title: "Cafeteria Stock Refill",
-      description: `Daily consolidated cafeteria stock refill expense for ${businessDate}`,
-      amount: totalExpense,
-      category: category._id,
-      paymentMethod: "cash",
-      date: new Date(),
-    });
-
-    // Mark as posted
-    await CafeteriaStockRefill.updateMany(
-      { _id: { $in: unpostedRefills.map(r => r._id) } },
-      { $set: { expensePosted: true } }
-    );
-
-    console.log(`[CRON] Successfully processed Cafeteria Refill Expense for ${businessDate}: ₹${totalExpense}`);
-  } catch (error) {
-    console.error(`[CRON] Failed to process daily Cafeteria refill expense:`, error);
-  }
+  });
 };
 
 export const initCafeteriaExpenseCron = () => {
@@ -76,7 +86,7 @@ export const initCafeteriaExpenseCron = () => {
     processDailyCafeteriaExpense();
   }, {
     scheduled: true,
-    timezone: "Asia/Kolkata"
+    timezone: "Asia/Kolkata",
   });
   console.log("✅ Cafeteria Expense Cron Job initialized (Scheduled at 11:20 PM IST).");
 };

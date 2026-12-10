@@ -37,12 +37,17 @@ export const createStockItem = async (req, res) => {
 
     const qty  = quantity !== undefined ? Number(quantity) : 0;
     const cost = costPerUnit !== undefined ? Number(costPerUnit) : 0;
+    const threshold = lowStockThreshold !== undefined ? Number(lowStockThreshold) : 5;
+
+    if (Number.isNaN(qty) || qty < 0) return res.status(400).json({ success: false, message: "Quantity cannot be negative" });
+    if (Number.isNaN(cost) || cost < 0) return res.status(400).json({ success: false, message: "Price per unit cannot be negative" });
+    if (Number.isNaN(threshold) || threshold < 0) return res.status(400).json({ success: false, message: "Minimum stock threshold cannot be negative" });
 
     const item = await CafeteriaStock.create({
       itemName: itemName.trim(),
       unit: unit?.trim() || "pcs",
       quantity: qty,
-      lowStockThreshold: lowStockThreshold !== undefined ? Number(lowStockThreshold) : 5,
+      lowStockThreshold: threshold,
       costPerUnit: cost,
       createdBy: req.user._id,
     });
@@ -82,9 +87,21 @@ export const updateStockItem = async (req, res) => {
     }
 
     if (unit !== undefined) item.unit = unit.trim() || item.unit;
-    if (lowStockThreshold !== undefined) item.lowStockThreshold = Number(lowStockThreshold);
-    if (quantity !== undefined) item.quantity = Math.max(0, Number(quantity));
-    if (costPerUnit !== undefined) item.costPerUnit = Math.max(0, Number(costPerUnit));
+    if (lowStockThreshold !== undefined) {
+      const th = Number(lowStockThreshold);
+      if (Number.isNaN(th) || th < 0) return res.status(400).json({ success: false, message: "Min stock level cannot be negative" });
+      item.lowStockThreshold = th;
+    }
+    if (quantity !== undefined) {
+      const q = Number(quantity);
+      if (Number.isNaN(q) || q < 0) return res.status(400).json({ success: false, message: "Quantity cannot be negative" });
+      item.quantity = q;
+    }
+    if (costPerUnit !== undefined) {
+      const c = Number(costPerUnit);
+      if (Number.isNaN(c) || c < 0) return res.status(400).json({ success: false, message: "Price per unit cannot be negative" });
+      item.costPerUnit = c;
+    }
 
     await item.save();
     return res.status(200).json({ success: true, data: item });
@@ -107,13 +124,14 @@ export const refillStock = async (req, res) => {
       return res.status(400).json({ success: false, message: "Valid Total Refill Amount is required" });
     }
 
-    const item = await CafeteriaStock.findById(req.params.id);
+    const item = await CafeteriaStock.findOneAndUpdate(
+      { _id: req.params.id },
+      { $inc: { quantity: qty } },
+      { new: true }
+    );
     if (!item) return res.status(404).json({ success: false, message: "Stock item not found" });
 
-    item.quantity += qty;
     // Do NOT update costPerUnit here. It remains a fixed reference value.
-    await item.save();
-
     const refill = await CafeteriaStockRefill.create({
       stock: item._id,
       itemName: item.itemName,
