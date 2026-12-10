@@ -4,7 +4,7 @@ import dns from "dns";
 import mongoose from "mongoose";
 
 import { Registration } from "../models/registration.js";
-import { User } from "../models/user.js";
+import { User } from "../models/User.js";
 import { CafeteriaStock } from "../models/CafeteriaStock.js";
 import { CafeteriaStockRefill } from "../models/CafeteriaStockRefill.js";
 import { CafeteriaTransaction } from "../models/CafeteriaTransaction.js";
