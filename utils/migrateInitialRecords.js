@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import { Registration } from "../models/registration.js";
 import { HealthRecord } from "../models/HealthRecord.js";
 import { MemberProgress } from "../models/MemberProgress.js";

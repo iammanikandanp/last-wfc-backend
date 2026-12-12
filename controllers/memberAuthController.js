@@ -1,5 +1,4 @@
 import { Registration } from "../models/registration.js";
-import { generateToken } from "../utils/helpers.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 

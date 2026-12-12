@@ -1,6 +1,5 @@
 import { RegPayment } from "../models/RegPayment.js";
 import { Registration } from "../models/registration.js";
-import { Member } from "../models/Member.js";
 import { recordAdmissionIncome } from "../utils/recordAdmissionIncome.js";
 import {
   getNextInvoiceNumber,

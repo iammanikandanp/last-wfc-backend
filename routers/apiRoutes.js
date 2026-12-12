@@ -202,14 +202,6 @@ router.post("/auth/reset-password", resetPassword);
 // ── Public invoice viewer (shared via WhatsApp) ───────────────────────────────
 router.get("/invoice/:id", viewInvoice);
 
-router.get("/temp-delete-status", async (req, res) => {
-  try {
-    const { LeadStatus } = await import("../models/LeadStatus.js");
-    await LeadStatus.deleteOne({ name: 'never' });
-    res.send("deleted");
-  } catch(e) { res.status(500).send(e.message); }
-});
-
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PROTECTED ROUTES  (Bearer token required on every request below)
