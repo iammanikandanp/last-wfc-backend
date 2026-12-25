@@ -3,6 +3,24 @@ import { CafeteriaStockRefill } from "../models/CafeteriaStockRefill.js";
 import { CafeteriaConsumption } from "../models/CafeteriaConsumption.js";
 import { Registration } from "../models/registration.js";
 
+const recentStockRequests = new Map();
+const STOCK_IDEMPOTENCY_TTL_MS = 60 * 1000;
+
+const checkStockIdempotency = (clientRequestId) => {
+  if (!clientRequestId) return null;
+  const now = Date.now();
+  for (const [k, v] of recentStockRequests.entries()) {
+    if (now - v.ts > STOCK_IDEMPOTENCY_TTL_MS) recentStockRequests.delete(k);
+  }
+  const hit = recentStockRequests.get(String(clientRequestId));
+  return hit ? hit.response : null;
+};
+
+const saveStockIdempotency = (clientRequestId, status, body) => {
+  if (!clientRequestId) return;
+  recentStockRequests.set(String(clientRequestId), { ts: Date.now(), response: { status, body } });
+};
+
 // A member counts as "active" the same way the Members page does:
 // not expired, and not within 7 days of expiry.
 const isMemberActive = (member) => {
@@ -24,7 +42,9 @@ export const getAllStock = async (req, res) => {
 // ── POST /api/v1/cafeteria/stock ───────────────────────────────────────────────
 export const createStockItem = async (req, res) => {
   try {
-    const { itemName, unit, quantity, lowStockThreshold, costPerUnit } = req.body;
+    const { itemName, unit, quantity, lowStockThreshold, costPerUnit, clientRequestId } = req.body;
+    const cached = checkStockIdempotency(clientRequestId);
+    if (cached) return res.status(cached.status).json(cached.body);
 
     if (!itemName || !itemName.trim()) {
       return res.status(400).json({ success: false, message: "Item name is required" });
@@ -64,7 +84,9 @@ export const createStockItem = async (req, res) => {
       });
     }
 
-    return res.status(201).json({ success: true, data: item });
+    const body = { success: true, data: item };
+    saveStockIdempotency(clientRequestId, 201, body);
+    return res.status(201).json(body);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }
@@ -113,7 +135,10 @@ export const updateStockItem = async (req, res) => {
 // ── POST /api/v1/cafeteria/stock/:id/refill ────────────────────────────────────
 export const refillStock = async (req, res) => {
   try {
-    const { quantity, totalRefillAmount } = req.body;
+    const { quantity, totalRefillAmount, clientRequestId } = req.body;
+    const cached = checkStockIdempotency(clientRequestId);
+    if (cached) return res.status(cached.status).json(cached.body);
+
     const qty = Number(quantity);
     const amount = Number(totalRefillAmount);
 
@@ -141,7 +166,9 @@ export const refillStock = async (req, res) => {
       refilledBy: req.user._id,
     });
 
-    return res.status(201).json({ success: true, data: { stock: item, refill } });
+    const body = { success: true, data: { stock: item, refill } };
+    saveStockIdempotency(clientRequestId, 201, body);
+    return res.status(201).json(body);
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });
   }

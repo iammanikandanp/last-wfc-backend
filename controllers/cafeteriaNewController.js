@@ -167,6 +167,7 @@ export const getTransactions = async (req, res) => {
     ).lean();
     const payments = await CafeteriaPayment.find({
       transactionId: { $in: validMemberTxIds.map((t) => t._id) },
+      amount: { $gt: 0 },
     })
       .sort({ date: -1, createdAt: -1 })
       .lean();
@@ -669,10 +670,15 @@ export const deleteAllTransactions = async (req, res) => {
 
 export const updateTransaction = async (req, res) => {
   try {
+    const { items: rawItems, quantity, additionalPayment, paymentMode, paymentDate, clientRequestId } = req.body;
+    const cached = checkIdempotency(clientRequestId);
+    if (cached) {
+      return res.status(cached.status).json(cached.body);
+    }
+
     const existing = await CafeteriaTransaction.findById(req.params.id).lean();
     if (!existing) return res.status(404).json({ success: false, message: "Transaction not found" });
 
-    const { items: rawItems, quantity, additionalPayment, paymentMode, paymentDate } = req.body;
     const lockKey = existing.member ? String(existing.member) : "__admin__";
     const affectedBusinessDates = new Set();
 
@@ -756,85 +762,92 @@ export const updateTransaction = async (req, res) => {
           newQtyByItem.set(spec.itemId, (newQtyByItem.get(spec.itemId) || 0) + spec.qty);
         }
 
-        const allIds = [...new Set([...oldQtyByItem.keys(), ...newQtyByItem.keys()])];
-        const stockDocs = await CafeteriaStock.find({ _id: { $in: allIds } });
-        const stockMap = new Map(stockDocs.map((s) => [String(s._id), s]));
+        // Check if items and quantities are completely unchanged (allows payment-only edits even if stock item was later deleted)
+        const itemsUnchanged =
+          oldQtyByItem.size === newQtyByItem.size &&
+          [...oldQtyByItem.entries()].every(([id, q]) => newQtyByItem.get(id) === q);
 
-        // Compute stock deltas (+delta means deduct more from stock; -delta means return to stock)
-        const deltas = [];
-        for (const id of allIds) {
-          const oldQ = oldQtyByItem.get(id) || 0;
-          const newQ = newQtyByItem.get(id) || 0;
-          const delta = newQ - oldQ;
-          const stockItem = stockMap.get(id);
-          if (newQ > 0 && !stockItem) {
-            return { error: { status: 404, message: `Associated stock item ${id} not found` } };
-          }
-          if (delta > 0 && stockItem.quantity < delta) {
-            return {
-              error: {
-                status: 400,
-                message: `Only ${stockItem.quantity} ${stockItem.unit || "units"} of ${stockItem.itemName} available in stock`,
-              },
-            };
-          }
-          if (delta !== 0 && stockItem) {
-            deltas.push({ itemId: id, delta });
-          }
-        }
+        if (!itemsUnchanged) {
+          const allIds = [...new Set([...oldQtyByItem.keys(), ...newQtyByItem.keys()])];
+          const stockDocs = await CafeteriaStock.find({ _id: { $in: allIds } });
+          const stockMap = new Map(stockDocs.map((s) => [String(s._id), s]));
 
-        // Apply atomic stock adjustments with compensating rollback on failure
-        const applied = [];
-        for (const { itemId, delta } of deltas) {
-          if (delta > 0) {
-            const updated = await CafeteriaStock.findOneAndUpdate(
-              { _id: itemId, quantity: { $gte: delta } },
-              { $inc: { quantity: -delta } },
-              { new: true }
-            );
-            if (!updated) {
-              await rollbackStockDeltas(applied.map((a) => ({ itemId: a.itemId, delta: -a.delta })));
-              const latest = await CafeteriaStock.findById(itemId);
+          // Compute stock deltas (+delta means deduct more from stock; -delta means return to stock)
+          const deltas = [];
+          for (const id of allIds) {
+            const oldQ = oldQtyByItem.get(id) || 0;
+            const newQ = newQtyByItem.get(id) || 0;
+            const delta = newQ - oldQ;
+            const stockItem = stockMap.get(id);
+            if (newQ > 0 && !stockItem) {
+              return { error: { status: 404, message: `Associated stock item ${id} not found` } };
+            }
+            if (delta > 0 && stockItem.quantity < delta) {
               return {
                 error: {
                   status: 400,
-                  message: latest
-                    ? `Only ${latest.quantity} ${latest.unit || "units"} of ${latest.itemName} available in stock`
-                    : "Stock item unavailable",
+                  message: `Only ${stockItem.quantity} ${stockItem.unit || "units"} of ${stockItem.itemName} available in stock`,
                 },
               };
             }
-            applied.push({ itemId, delta: -delta }); // stock delta applied was -delta
-          } else {
-            await CafeteriaStock.updateOne({ _id: itemId }, { $inc: { quantity: Math.abs(delta) } });
-            applied.push({ itemId, delta: Math.abs(delta) });
+            if (delta !== 0 && stockItem) {
+              deltas.push({ itemId: id, delta });
+            }
           }
+
+          // Apply atomic stock adjustments with compensating rollback on failure
+          const applied = [];
+          for (const { itemId, delta } of deltas) {
+            if (delta > 0) {
+              const updated = await CafeteriaStock.findOneAndUpdate(
+                { _id: itemId, quantity: { $gte: delta } },
+                { $inc: { quantity: -delta } },
+                { new: true }
+              );
+              if (!updated) {
+                await rollbackStockDeltas(applied.map((a) => ({ itemId: a.itemId, delta: -a.delta })));
+                const latest = await CafeteriaStock.findById(itemId);
+                return {
+                  error: {
+                    status: 400,
+                    message: latest
+                      ? `Only ${latest.quantity} ${latest.unit || "units"} of ${latest.itemName} available in stock`
+                      : "Stock item unavailable",
+                  },
+                };
+              }
+              applied.push({ itemId, delta: -delta }); // stock delta applied was -delta
+            } else {
+              await CafeteriaStock.updateOne({ _id: itemId }, { $inc: { quantity: Math.abs(delta) } });
+              applied.push({ itemId, delta: Math.abs(delta) });
+            }
+          }
+
+          // Build updated processedItems & totalAmount
+          let newTotal = 0;
+          const nextItems = targetItemSpecs.map(({ itemId, qty }) => {
+            const stockItem = stockMap.get(itemId);
+            const unitPrice = oldUnitPriceByItem.has(itemId)
+              ? oldUnitPriceByItem.get(itemId)
+              : Number(stockItem.costPerUnit || 0);
+            const amt = round2(unitPrice * qty);
+            newTotal = round2(newTotal + amt);
+            return {
+              itemId: stockItem._id,
+              itemName: stockItem.itemName,
+              quantity: qty,
+              amount: amt,
+            };
+          });
+
+          transaction.items = nextItems;
+          transaction.item = nextItems[0]?.itemId;
+          transaction.itemName = nextItems[0]?.itemName;
+          transaction.quantity = nextItems[0]?.quantity;
+          transaction.itemAmount = nextItems[0]?.amount;
+          transaction.totalAmount = isAdminTx ? 0 : newTotal;
+          await transaction.save();
         }
-
-        // Build updated processedItems & totalAmount
-        let newTotal = 0;
-        const nextItems = targetItemSpecs.map(({ itemId, qty }) => {
-          const stockItem = stockMap.get(itemId);
-          const unitPrice = oldUnitPriceByItem.has(itemId)
-            ? oldUnitPriceByItem.get(itemId)
-            : Number(stockItem.costPerUnit || 0);
-          const amt = round2(unitPrice * qty);
-          newTotal = round2(newTotal + amt);
-          return {
-            itemId: stockItem._id,
-            itemName: stockItem.itemName,
-            quantity: qty,
-            amount: amt,
-          };
-        });
-
-        transaction.items = nextItems;
-        transaction.item = nextItems[0]?.itemId;
-        transaction.itemName = nextItems[0]?.itemName;
-        transaction.quantity = nextItems[0]?.quantity;
-        transaction.itemAmount = nextItems[0]?.amount;
-        transaction.totalAmount = isAdminTx ? 0 : newTotal;
-        await transaction.save();
       }
 
       if (addedPayment > 0) {
@@ -866,7 +879,9 @@ export const updateTransaction = async (req, res) => {
       await processDailyCafeteriaRevenue(bDate).catch(console.error);
     }
 
-    return res.status(200).json({ success: true, data: outcome.data });
+    const body = { success: true, data: outcome.data };
+    saveIdempotency(clientRequestId, 200, body);
+    return res.status(200).json(body);
   } catch (err) {
     return fmtError(res, err);
   }
