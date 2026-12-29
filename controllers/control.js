@@ -19,8 +19,8 @@ const normalizeMembershipMode = (val) =>
   String(val || "").trim().toLowerCase() === "online" ? "Online" : "Offline";
 
 const BATCH_OPTIONS_BY_MODE = {
-  Online: ["Morning", "Afternoon", "Evening", "Night"],
-  Offline: ["Morning", "Evening"],
+  Online: ["Morning", "Mid Morning", "Evening"],
+  Offline: ["Morning", "Evening", "Both"],
 };
 
 const normalizeBatch = (val, mode) => {

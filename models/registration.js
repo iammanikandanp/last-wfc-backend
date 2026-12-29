@@ -30,7 +30,7 @@ images: {
   isTop10: { type: Boolean, default: false },
   goal: { type: String, default: "" },
   membershipMode: { type: String, enum: ["Online", "Offline"], default: "Offline" },
-  batch: { type: String, enum: ["", "Morning", "Afternoon", "Evening", "Night"], default: "" },
+  batch: { type: String, enum: ["", "Morning", "Mid Morning", "Evening", "Both", "Afternoon", "Night"], default: "" },
   issues: { type: String },
   description: { type: String, default: "" },
 
