@@ -184,6 +184,20 @@ export const getAllRegPayments = async (req, res) => {
       .sort({ createdAt: -1 })
       .lean();
 
+    const regIds = [...new Set(payments.map(p => p.registrationId).filter(Boolean))];
+    if (regIds.length > 0) {
+      const members = await Registration.find({ _id: { $in: regIds } }, "membershipMode").lean();
+      const modeMap = new Map(
+        members.map(m => [String(m._id), m.membershipMode === "Online" ? "Online" : "Offline"])
+      );
+      payments = payments.map(p => ({
+        ...p,
+        membershipMode: modeMap.get(String(p.registrationId)) || "Offline",
+      }));
+    } else {
+      payments = payments.map(p => ({ ...p, membershipMode: "Offline" }));
+    }
+
     if (req.user?.role === "trainer") {
       payments = payments.map(p => ({ ...p, memberPhone: "" }));
     }

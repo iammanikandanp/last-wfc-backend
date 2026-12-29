@@ -29,6 +29,7 @@ images: {
   status: { type: String, enum: ["new","pending","active","expiring","expired","blocked","hold"], default: "new" },
   isTop10: { type: Boolean, default: false },
   goal: { type: String, default: "" },
+  membershipMode: { type: String, enum: ["Online", "Offline"], default: "Offline" },
   issues: { type: String },
   description: { type: String, default: "" },
 

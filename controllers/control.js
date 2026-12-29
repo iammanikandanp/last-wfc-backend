@@ -9,6 +9,9 @@ import { moveToRecycleBin } from "../utils/recycle.js";
 import { resumeMemberHold } from "./memberHoldController.js";
 import { computeMembershipStatus } from "../utils/helpers.js";
 
+const normalizeMembershipMode = (val) =>
+  String(val || "").trim().toLowerCase() === "online" ? "Online" : "Offline";
+
 // ── Register ──────────────────────────────────────────────────────────────────
 export const register = async (req, res) => {
   try {
@@ -20,6 +23,7 @@ export const register = async (req, res) => {
       sugarLevel, bloodPressure, attendanceId = "",
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
       goal = "",
+      membershipMode = "Offline",
       dateOfBirth = "",
     } = req.body;
     // Exclude sensitive data from logs
@@ -86,6 +90,7 @@ export const register = async (req, res) => {
       statusLevel,
       status: initialStatus,
       goal,
+      membershipMode: normalizeMembershipMode(membershipMode),
       images: { profileImage, frontBodyImage, sideBodyImage, backBodyImage },
       phone: normalizedPhone,
       dateOfBirth: formattedDOB,
@@ -224,7 +229,7 @@ export const updatereg = async (req, res) => {
       bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
       attendanceId = "",
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
-      goal, isTop10, dateOfBirth,
+      goal, membershipMode, isTop10, dateOfBirth,
     } = req.body;
 
     if (!name) {
@@ -300,6 +305,9 @@ export const updatereg = async (req, res) => {
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,
       statusLevel, goal: goal !== undefined ? goal : existing.goal,
+      membershipMode: membershipMode !== undefined && membershipMode !== ""
+        ? normalizeMembershipMode(membershipMode)
+        : (existing.membershipMode || "Offline"),
       isTop10: finalIsTop10,
       images: { profileImage, frontBodyImage, sideBodyImage, backBodyImage },
       dateOfBirth: formattedDOB,
