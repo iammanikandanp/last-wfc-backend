@@ -18,6 +18,19 @@ import {
 const normalizeMembershipMode = (val) =>
   String(val || "").trim().toLowerCase() === "online" ? "Online" : "Offline";
 
+const BATCH_OPTIONS_BY_MODE = {
+  Online: ["Morning", "Afternoon", "Evening", "Night"],
+  Offline: ["Morning", "Evening"],
+};
+
+const normalizeBatch = (val, mode) => {
+  const clean = String(val || "").trim();
+  if (!clean) return { valid: true, value: "" };
+  const allowed = BATCH_OPTIONS_BY_MODE[mode] || BATCH_OPTIONS_BY_MODE.Offline;
+  const matched = allowed.find((b) => b.toLowerCase() === clean.toLowerCase());
+  return matched ? { valid: true, value: matched } : { valid: false, value: "" };
+};
+
 // ── Register ──────────────────────────────────────────────────────────────────
 export const register = async (req, res) => {
   try {
@@ -30,6 +43,7 @@ export const register = async (req, res) => {
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
       goal = "",
       membershipMode = "Offline",
+      batch = "",
       dateOfBirth = "",
     } = req.body;
     // Exclude sensitive data from logs
@@ -46,11 +60,6 @@ export const register = async (req, res) => {
     // if (!name || !age || !gender || !emails) {
     //   return res.status(400).json({ message: "Please provide all required details (name, age, gender, email)" });
     // }
-
-    // Health status
-    let statusLevel = "Normal";
-    if (gender === "Male"   && (age > 40 || bmi > 25 || bodyFat > 20)) statusLevel = "High";
-    if (gender === "Female" && (age > 40 || bmi > 24 || bodyFat > 30)) statusLevel = "High";
 
     // Normalize phone and check duplicate
     let normalizedPhone = phone || "";
@@ -82,11 +91,22 @@ export const register = async (req, res) => {
       }
     }
 
+    // Health status (using DOB-derived resolvedAge)
+    let statusLevel = "Normal";
+    if (gender === "Male"   && ((resolvedAge || 0) > 40 || bmi > 25 || bodyFat > 20)) statusLevel = "High";
+    if (gender === "Female" && ((resolvedAge || 0) > 40 || bmi > 24 || bodyFat > 30)) statusLevel = "High";
+
     // Hash DOB as password
     let hashedPassword = "";
     if (formattedDOB) {
       const salt = await bcrypt.genSalt(10);
       hashedPassword = await bcrypt.hash(formattedDOB, salt);
+    }
+
+    const resolvedMode = normalizeMembershipMode(membershipMode);
+    const batchCheck = normalizeBatch(batch, resolvedMode);
+    if (!batchCheck.valid) {
+      return res.status(400).json({ message: `Invalid batch for ${resolvedMode} mode.` });
     }
 
     const initialStatus = endDate
@@ -107,7 +127,8 @@ export const register = async (req, res) => {
       statusLevel,
       status: initialStatus,
       goal,
-      membershipMode: normalizeMembershipMode(membershipMode),
+      membershipMode: resolvedMode,
+      batch: batchCheck.value,
       images: { profileImage, frontBodyImage, sideBodyImage, backBodyImage },
       phone: normalizedPhone,
       dateOfBirth: formattedDOB,
@@ -247,7 +268,7 @@ export const updatereg = async (req, res) => {
       bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
       attendanceId = "",
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
-      goal, membershipMode, isTop10, dateOfBirth,
+      goal, membershipMode, batch, isTop10, dateOfBirth,
     } = req.body;
 
     if (!name) {
@@ -281,11 +302,6 @@ export const updatereg = async (req, res) => {
     const frontBodyImage = req.files?.frontBodyImage?.[0]?.path || existing.images?.frontBodyImage || "";
     const sideBodyImage  = req.files?.sideBodyImage?.[0]?.path  || existing.images?.sideBodyImage  || "";
     const backBodyImage  = req.files?.backBodyImage?.[0]?.path  || existing.images?.backBodyImage  || "";
-
-    // Health status recalculate
-    let statusLevel = existing.statusLevel || "Normal";
-    if (gender === "Male"   && (age > 40 || bmi > 25 || bodyFat > 20)) statusLevel = "High";
-    if (gender === "Female" && (age > 40 || bmi > 24 || bodyFat > 30)) statusLevel = "High";
 
     // Handle dateOfBirth update & automatic age calculation
     let formattedDOB = existing.dateOfBirth;
@@ -326,6 +342,27 @@ export const updatereg = async (req, res) => {
       if (currentAge !== null) resolvedAge = currentAge;
     }
 
+    // Health status recalculate using resolvedAge
+    let statusLevel = existing.statusLevel || "Normal";
+    if (gender === "Male"   && ((resolvedAge || 0) > 40 || bmi > 25 || bodyFat > 20)) statusLevel = "High";
+    if (gender === "Female" && ((resolvedAge || 0) > 40 || bmi > 24 || bodyFat > 30)) statusLevel = "High";
+
+    const finalMode = membershipMode !== undefined && membershipMode !== ""
+      ? normalizeMembershipMode(membershipMode)
+      : (existing.membershipMode === "Online" ? "Online" : "Offline");
+
+    let finalBatch = existing.batch || "";
+    if (batch !== undefined) {
+      const batchCheck = normalizeBatch(batch, finalMode);
+      if (!batchCheck.valid) {
+        return res.status(400).json({ message: `Invalid batch for ${finalMode} mode.` });
+      }
+      finalBatch = batchCheck.value;
+    } else if (finalBatch) {
+      const keepCheck = normalizeBatch(finalBatch, finalMode);
+      if (!keepCheck.valid) finalBatch = "";
+    }
+
     const updateData = {
       name, age: resolvedAge, gender, emails, height, weight, bmi, bloodGroup,
       issues, description, profession,
@@ -341,9 +378,8 @@ export const updatereg = async (req, res) => {
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,
       statusLevel, goal: goal !== undefined ? goal : existing.goal,
-      membershipMode: membershipMode !== undefined && membershipMode !== ""
-        ? normalizeMembershipMode(membershipMode)
-        : (existing.membershipMode || "Offline"),
+      membershipMode: finalMode,
+      batch: finalBatch,
       isTop10: finalIsTop10,
       images: { profileImage, frontBodyImage, sideBodyImage, backBodyImage },
       dateOfBirth: formattedDOB,
