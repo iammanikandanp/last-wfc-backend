@@ -7,7 +7,13 @@ import { HealthRecord } from "../models/HealthRecord.js";
 import { ProgressPhotoSession } from "../models/ProgressPhotoSession.js";
 import { moveToRecycleBin } from "../utils/recycle.js";
 import { resumeMemberHold } from "./memberHoldController.js";
-import { computeMembershipStatus } from "../utils/helpers.js";
+import {
+  computeMembershipStatus,
+  parseDobParts,
+  isFutureDob,
+  calculateAgeFromDOB,
+  applyDynamicAge,
+} from "../utils/helpers.js";
 
 const normalizeMembershipMode = (val) =>
   String(val || "").trim().toLowerCase() === "online" ? "Online" : "Offline";
@@ -56,12 +62,23 @@ export const register = async (req, res) => {
       }
     }
 
-    // Format DOB if it comes as YYYY-MM-DD
-    let formattedDOB = dateOfBirth;
-    if (dateOfBirth && dateOfBirth.includes("-")) {
-      const parts = dateOfBirth.split("-");
-      if (parts.length === 3 && parts[0].length === 4) { // YYYY-MM-DD
-        formattedDOB = `${parts[2]}/${parts[1]}/${parts[0]}`;
+    // Format DOB if it comes as YYYY-MM-DD and validate
+    const cleanDob = String(dateOfBirth || "").trim();
+    let formattedDOB = cleanDob;
+    let resolvedAge;
+    if (cleanDob) {
+      if (!parseDobParts(cleanDob)) {
+        return res.status(400).json({ message: "Please provide a valid Date of Birth" });
+      }
+      if (isFutureDob(cleanDob)) {
+        return res.status(400).json({ message: "Date of Birth cannot be in the future" });
+      }
+      resolvedAge = calculateAgeFromDOB(cleanDob);
+      if (cleanDob.includes("-")) {
+        const parts = cleanDob.slice(0, 10).split("-");
+        if (parts.length === 3 && parts[0].length === 4) { // YYYY-MM-DD
+          formattedDOB = `${parts[2]}/${parts[1]}/${parts[0]}`;
+        }
       }
     }
 
@@ -77,7 +94,7 @@ export const register = async (req, res) => {
       : "new";
 
     const newUser = new Registration({
-      name, age, gender, emails, height, weight, bmi, bloodGroup,
+      name, age: resolvedAge, gender, emails, height, weight, bmi, bloodGroup,
       issues, description, profession, phone, address, pincode,
       packages: packages || "",
       duration: duration || "",
@@ -176,7 +193,7 @@ export const register = async (req, res) => {
       );
     }
 
-    return res.status(200).json({ message: "Registered successfully!", data: savedUser });
+    return res.status(200).json({ message: "Registered successfully!", data: applyDynamicAge(savedUser) });
   } catch (err) {
     console.error("Registration Error:", err);
     return res.status(500).json({ message: "Internal Server Error", error: err.message });
@@ -187,7 +204,8 @@ export const register = async (req, res) => {
 export const fetch = async (req, res) => {
   try {
     // Exclude blocked members from general fetch lists — blocked members are only visible via block-list
-    const fetchAll = await Registration.find({ status: { $ne: "blocked" } }).lean();
+    const fetchAllRaw = await Registration.find({ status: { $ne: "blocked" } }).lean();
+    const fetchAll = fetchAllRaw.map((m) => applyDynamicAge(m));
     if (req.user?.role === "trainer") {
       const sanitized = fetchAll.map(m => ({
         ...m,
@@ -269,29 +287,47 @@ export const updatereg = async (req, res) => {
     if (gender === "Male"   && (age > 40 || bmi > 25 || bodyFat > 20)) statusLevel = "High";
     if (gender === "Female" && (age > 40 || bmi > 24 || bodyFat > 30)) statusLevel = "High";
 
-    // Handle dateOfBirth update
+    // Handle dateOfBirth update & automatic age calculation
     let formattedDOB = existing.dateOfBirth;
     let newPassword = existing.password;
+    let resolvedAge = existing.age;
 
-    if (dateOfBirth && dateOfBirth !== "") {
-      // Format DOB if it comes as YYYY-MM-DD
-      let tempDOB = dateOfBirth;
-      if (tempDOB.includes("-")) {
-        const parts = tempDOB.split("-");
-        if (parts.length === 3 && parts[0].length === 4) { // YYYY-MM-DD
-          tempDOB = `${parts[2]}/${parts[1]}/${parts[0]}`;
+    if (dateOfBirth !== undefined) {
+      const cleanDob = String(dateOfBirth || "").trim();
+      if (cleanDob !== "") {
+        if (!parseDobParts(cleanDob)) {
+          return res.status(400).json({ message: "Please provide a valid Date of Birth" });
         }
-      }
+        if (isFutureDob(cleanDob)) {
+          return res.status(400).json({ message: "Date of Birth cannot be in the future" });
+        }
+        resolvedAge = calculateAgeFromDOB(cleanDob);
 
-      if (tempDOB !== existing.dateOfBirth) {
-        formattedDOB = tempDOB;
-        const salt = await bcrypt.genSalt(10);
-        newPassword = await bcrypt.hash(tempDOB, salt);
+        let tempDOB = cleanDob;
+        if (tempDOB.includes("-")) {
+          const parts = tempDOB.slice(0, 10).split("-");
+          if (parts.length === 3 && parts[0].length === 4) { // YYYY-MM-DD
+            tempDOB = `${parts[2]}/${parts[1]}/${parts[0]}`;
+          }
+        }
+
+        if (tempDOB !== existing.dateOfBirth) {
+          formattedDOB = tempDOB;
+          const salt = await bcrypt.genSalt(10);
+          newPassword = await bcrypt.hash(tempDOB, salt);
+        }
+      } else if (existing.dateOfBirth) {
+        // Explicit DOB clear
+        formattedDOB = "";
+        resolvedAge = null;
       }
+    } else if (existing.dateOfBirth) {
+      const currentAge = calculateAgeFromDOB(existing.dateOfBirth);
+      if (currentAge !== null) resolvedAge = currentAge;
     }
 
     const updateData = {
-      name, age, gender, emails, height, weight, bmi, bloodGroup,
+      name, age: resolvedAge, gender, emails, height, weight, bmi, bloodGroup,
       issues, description, profession,
       phone: finalPhone,
       address: finalAddress,
@@ -315,9 +351,10 @@ export const updatereg = async (req, res) => {
     };
 
     const updatedUser = await Registration.findByIdAndUpdate(id, updateData, { new: true });
+    const dynamicUpdated = applyDynamicAge(updatedUser);
 
     if (isTrainer) {
-      const userObj = updatedUser.toObject ? updatedUser.toObject() : { ...updatedUser };
+      const userObj = { ...dynamicUpdated };
       userObj.phone = "";
       userObj.address = "";
       userObj.pincode = "";
@@ -332,7 +369,7 @@ export const updatereg = async (req, res) => {
       return res.status(200).json({ message: "Updated successfully", data: userObj });
     }
 
-    return res.status(200).json({ message: "Updated successfully", data: updatedUser });
+    return res.status(200).json({ message: "Updated successfully", data: dynamicUpdated });
   } catch (err) {
     console.error("Update Error:", err);
     return res.status(500).json({ message: "Internal Server Error", error: err.message });
@@ -374,8 +411,10 @@ export const fetchOne = async (req, res) => {
       user = await resumeMemberHold(user, "system");
     }
 
+    const dynamicUser = applyDynamicAge(user);
+
     if (req.user?.role === "trainer") {
-      const userObj = user.toObject ? user.toObject() : { ...user };
+      const userObj = { ...dynamicUser };
       userObj.phone = "";
       userObj.address = "";
       userObj.pincode = "";
@@ -390,7 +429,7 @@ export const fetchOne = async (req, res) => {
       return res.status(200).json({ message: "fetch one data", data: userObj });
     }
 
-    res.status(200).json({ message: "fetch one data", data: user });
+    res.status(200).json({ message: "fetch one data", data: dynamicUser });
   } catch (err) {
     console.error("fetchOne error:", err);
     res.status(500).json({ message: "Internal Server Error", error: err.message });
