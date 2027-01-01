@@ -30,42 +30,66 @@ export const calculateWaistHipRatio = (waist, hip) => {
   return parseFloat((waist / hip).toFixed(2));
 };
 
-let isCounterInitialized = false;
+const counterInitPromises = new Map();
 
-// Generate sequential invoice number
-export const getNextInvoiceNumber = async () => {
-  if (!isCounterInitialized) {
-    const counterDoc = await Counter.findOne({ id: "invoiceNo" });
-    if (!counterDoc) {
-      const regPayments = await RegPayment.find({}, 'invoiceNo').lean();
-      const invoices = await Invoice.find({}, 'invoiceNumber').lean();
-      const payments = await Payment.find({}, 'invoiceNumber').lean();
-      
-      let max = 0;
-      const checkMax = (str) => {
-        if (!str) return;
-        if (/^\d+$/.test(String(str))) {
-           const num = parseInt(str, 10);
-           if (num > max) max = num;
+const normalizeInvoiceMode = (mode) =>
+  String(mode || "").trim().toLowerCase() === "online" ? "Online" : "Offline";
+
+/**
+ * Ensures the persistent MongoDB Counter document exists for the given mode ('Online' | 'Offline').
+ * Uses an in-process promise lock + atomic $setOnInsert so restarts and concurrent requests are safe.
+ */
+const ensureInvoiceCounterInitialized = async (targetMode) => {
+  const mode = normalizeInvoiceMode(targetMode);
+  const counterId = mode === "Online" ? "invoiceNo_online" : "invoiceNo_offline";
+  const prefix = mode === "Online" ? "ONL-" : "OFF-";
+
+  if (!counterInitPromises.has(counterId)) {
+    counterInitPromises.set(
+      counterId,
+      (async () => {
+        const existingCounter = await Counter.findOne({ id: counterId }).lean();
+        if (existingCounter) return;
+
+        // Scan existing RegPayments for max matching prefix sequence
+        const prefixRegex = new RegExp(`^${prefix}(\\d+)$`, "i");
+        const regPayments = await RegPayment.find({}, "invoiceNo").lean();
+        let maxSeq = 0;
+        for (const p of regPayments) {
+          const m = prefixRegex.exec(String(p.invoiceNo || "").trim());
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (num > maxSeq) maxSeq = num;
+          }
         }
-      };
-      
-      regPayments.forEach(p => checkMax(p.invoiceNo));
-      invoices.forEach(i => checkMax(i.invoiceNumber));
-      payments.forEach(p => checkMax(p.invoiceNumber));
-      
-      await Counter.create({ id: "invoiceNo", seq: max });
-    }
-    isCounterInitialized = true;
+
+        await Counter.updateOne(
+          { id: counterId },
+          { $setOnInsert: { id: counterId, seq: maxSeq } },
+          { upsert: true }
+        );
+      })().catch((err) => {
+        counterInitPromises.delete(counterId);
+        throw err;
+      })
+    );
   }
-  
+
+  await counterInitPromises.get(counterId);
+  return { counterId, prefix };
+};
+
+// Generate sequential mode-specific invoice number (OFF-001... / ONL-001...)
+export const getNextInvoiceNumber = async (membershipMode = "Offline") => {
+  const { counterId, prefix } = await ensureInvoiceCounterInitialized(membershipMode);
+
   const updated = await Counter.findOneAndUpdate(
-    { id: "invoiceNo" },
+    { id: counterId },
     { $inc: { seq: 1 } },
     { new: true, upsert: true }
   );
-  
-  return `WFC-INV-${String(updated.seq).padStart(4, '0')}`;
+
+  return `${prefix}${String(updated.seq).padStart(3, "0")}`;
 };
 
 // Format date

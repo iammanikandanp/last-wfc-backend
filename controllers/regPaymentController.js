@@ -93,35 +93,48 @@ export const createRegPayment = async (req, res) => {
       });
     }
 
-    const invoiceNo = await getNextInvoiceNumber();
+    const memberMode = member.membershipMode === "Online" ? "Online" : "Offline";
 
-    const payment = new RegPayment({
-      registrationId,
-      memberName:    member.name,
-      memberPhone:   member.phone,
-      memberEmail:   member.emails,
-      package:       pkg,
-      amount:        Number(amount),
-      discount:      Number(discount) || 0,
-      finalAmount:   Number(finalAmount),
-      paymentMode,
-      paymentType:   paymentType || 'full',
-      isRenewal:     Boolean(isRenewal),
-      advanceAmount: Number(advanceAmount) || Number(finalAmount),
-      balanceAmount: Number(balanceAmount) || 0,
-      paymentStatus: "completed",
-      invoiceNo,
-      startDate:     parsedStartDate,
-      endDate:       parsedEndDate,
-      issuedDate:    issuedDate ? parseLocalDate(issuedDate) : new Date(),
-      nextDueDate:   nextDueDate ? new Date(nextDueDate) : null,
-      renewalDate:   renewalDate ? new Date(renewalDate) : new Date(),
-      duration:      duration ? Number(duration) : null,
-      pdfUrl:        pdfUrl || "",
-      transactionId: `TXN-${Date.now()}`,
-    });
+    let payment = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const invoiceNo = await getNextInvoiceNumber(memberMode);
+      const candidate = new RegPayment({
+        registrationId,
+        memberName:    member.name,
+        memberPhone:   member.phone,
+        memberEmail:   member.emails,
+        package:       pkg,
+        amount:        Number(amount),
+        discount:      Number(discount) || 0,
+        finalAmount:   Number(finalAmount),
+        paymentMode,
+        paymentType:   paymentType || 'full',
+        isRenewal:     Boolean(isRenewal),
+        advanceAmount: Number(advanceAmount) || Number(finalAmount),
+        balanceAmount: Number(balanceAmount) || 0,
+        paymentStatus: "completed",
+        invoiceNo,
+        startDate:     parsedStartDate,
+        endDate:       parsedEndDate,
+        issuedDate:    issuedDate ? parseLocalDate(issuedDate) : new Date(),
+        nextDueDate:   nextDueDate ? new Date(nextDueDate) : null,
+        renewalDate:   renewalDate ? new Date(renewalDate) : new Date(),
+        duration:      duration ? Number(duration) : null,
+        pdfUrl:        pdfUrl || "",
+        transactionId: `TXN-${Date.now()}`,
+      });
 
-    await payment.save();
+      try {
+        await candidate.save();
+        payment = candidate;
+        break;
+      } catch (saveErr) {
+        if (saveErr.code === 11000 && saveErr.keyPattern?.invoiceNo && attempt < 4) {
+          continue;
+        }
+        throw saveErr;
+      }
+    }
 
     // Safely update member: preserve existing membership length without overwriting or shortening
     let finalMemberEndDate = parsedEndDate;
