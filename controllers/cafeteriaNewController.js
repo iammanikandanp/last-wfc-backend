@@ -438,31 +438,33 @@ export const payCafeteriaBalance = async (req, res) => {
       }
 
       // Apply FIFO across all open transactions (Unpaid or Partially Paid)
+      const plannedPayments = [];
       for (const t of allTx) {
         if (paymentAmount <= 0.001) break;
         const balanceDue = round2(Math.max(0, (t.totalAmount || 0) - (t.paidAmount || 0)));
         if (balanceDue > 0.001) {
           const applyAmount = round2(Math.min(balanceDue, paymentAmount));
           paymentAmount = round2(paymentAmount - applyAmount);
-
-          await CafeteriaPayment.create({
-            transactionId: t._id,
-            member: memberId,
-            amount: applyAmount,
-            mode,
-            source: "balance_payment",
-            date: payDate,
-          });
+          plannedPayments.push({ transactionId: t._id, amount: applyAmount });
         }
       }
 
       // If leftover payment remains (overpayment -> advance credit), attach to most recent tx
       if (paymentAmount > 0.001) {
         const mostRecentTx = allTx[allTx.length - 1];
+        const existingPlan = plannedPayments.find((p) => String(p.transactionId) === String(mostRecentTx._id));
+        if (existingPlan) {
+          existingPlan.amount = round2(existingPlan.amount + paymentAmount);
+        } else {
+          plannedPayments.push({ transactionId: mostRecentTx._id, amount: paymentAmount });
+        }
+      }
+
+      for (const entry of plannedPayments) {
         await CafeteriaPayment.create({
-          transactionId: mostRecentTx._id,
+          transactionId: entry.transactionId,
           member: memberId,
-          amount: paymentAmount,
+          amount: entry.amount,
           mode,
           source: "balance_payment",
           date: payDate,
