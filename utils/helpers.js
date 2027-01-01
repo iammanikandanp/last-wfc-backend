@@ -3,7 +3,10 @@ import { Counter } from "../models/Counter.js";
 import { RegPayment } from "../models/RegPayment.js";
 import { Invoice } from "../models/Invoice.js";
 import { Payment } from "../models/Payment.js";
-import { waitForSeparateInvoiceMigration } from "./migrateSeparateInvoices.js";
+import {
+  waitForSeparateInvoiceMigration,
+  INVOICE_SEQUENCE_EPOCH,
+} from "./migrateSeparateInvoices.js";
 
 export const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET || "your-secret-key", {
@@ -54,9 +57,12 @@ const ensureInvoiceCounterInitialized = async (targetMode) => {
         const existingCounter = await Counter.findOne({ id: counterId }).lean();
         if (existingCounter) return;
 
-        // Calculate actual existing invoice count and highest corrected invoice number for this mode
+        // Calculate actual existing post-epoch invoice count and highest invoice number for this mode
         const prefixRegex = new RegExp(`^${prefix}(\\d+)$`, "i");
-        const regPayments = await RegPayment.find({}, "invoiceNo").lean();
+        const regPayments = await RegPayment.find(
+          { createdAt: { $gte: INVOICE_SEQUENCE_EPOCH } },
+          "invoiceNo"
+        ).lean();
         let maxSeq = 0;
         let matchingCount = 0;
         for (const p of regPayments) {
