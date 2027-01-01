@@ -3,6 +3,7 @@ import { Counter } from "../models/Counter.js";
 import { RegPayment } from "../models/RegPayment.js";
 import { Invoice } from "../models/Invoice.js";
 import { Payment } from "../models/Payment.js";
+import { waitForSeparateInvoiceMigration } from "./migrateSeparateInvoices.js";
 
 export const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET || "your-secret-key", {
@@ -40,6 +41,8 @@ const normalizeInvoiceMode = (mode) =>
  * Uses an in-process promise lock + atomic $setOnInsert so restarts and concurrent requests are safe.
  */
 const ensureInvoiceCounterInitialized = async (targetMode) => {
+  await waitForSeparateInvoiceMigration();
+
   const mode = normalizeInvoiceMode(targetMode);
   const counterId = mode === "Online" ? "invoiceNo_online" : "invoiceNo_offline";
   const prefix = mode === "Online" ? "ONL-" : "OFF-";
@@ -51,21 +54,24 @@ const ensureInvoiceCounterInitialized = async (targetMode) => {
         const existingCounter = await Counter.findOne({ id: counterId }).lean();
         if (existingCounter) return;
 
-        // Scan existing RegPayments for max matching prefix sequence
+        // Calculate actual existing invoice count and highest corrected invoice number for this mode
         const prefixRegex = new RegExp(`^${prefix}(\\d+)$`, "i");
         const regPayments = await RegPayment.find({}, "invoiceNo").lean();
         let maxSeq = 0;
+        let matchingCount = 0;
         for (const p of regPayments) {
           const m = prefixRegex.exec(String(p.invoiceNo || "").trim());
           if (m) {
+            matchingCount += 1;
             const num = parseInt(m[1], 10);
             if (num > maxSeq) maxSeq = num;
           }
         }
+        const initialSeq = Math.max(maxSeq, matchingCount);
 
         await Counter.updateOne(
           { id: counterId },
-          { $setOnInsert: { id: counterId, seq: maxSeq } },
+          { $setOnInsert: { id: counterId, seq: initialSeq } },
           { upsert: true }
         );
       })().catch((err) => {

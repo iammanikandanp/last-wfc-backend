@@ -7,6 +7,7 @@ import { initCafeteriaRevenueCron } from "./cron/cafeteriaRevenueJob.js";
 import { initCafeteriaExpenseCron } from "./cron/cafeteriaExpenseCron.js";
 import { initMemberHoldResumeCron } from "./cron/memberHoldResumeJob.js";
 import { migrateInitialRecords } from "./utils/migrateInitialRecords.js";
+import { migrateSeparateInvoicesOnStartup } from "./utils/migrateSeparateInvoices.js";
 
 dotenv.config();
 
@@ -96,7 +97,12 @@ app.get('/api/migrate-progress', async (req, res) => {
 const port = process.env.PORT || 5000;
 app.listen(port, () => {
   console.log(`✅ Server running on port ${port}`);
-  connectDb().then(() => {
+  connectDb().then(async () => {
+    try {
+      await migrateSeparateInvoicesOnStartup();
+    } catch (e) {
+      console.error("[InvoiceMigration] Startup hook error:", e);
+    }
     migrateInitialRecords();
   });
   initCafeteriaRevenueCron();
