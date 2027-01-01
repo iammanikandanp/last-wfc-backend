@@ -163,6 +163,12 @@ import {
   restoreItem,
 } from "../controllers/recycleBinController.js";
 
+import {
+  getOnlineMessage,
+  upsertOnlineMessage,
+  deleteOnlineMessage,
+} from "../controllers/onlineMessageController.js";
+
 const router = express.Router();
 
 // Multer for receipt image uploads (memory storage → manual Cloudinary upload)
@@ -405,5 +411,10 @@ router.delete("/health-records/:id",           authorize("admin", "trainer"), de
 // ── Recycle Bin ───────────────────────────────────────────────────────────────
 router.get("/recycle-bin",           authorize("admin"), getRecycleBin);
 router.post("/recycle-bin/:id/restore", authorize("admin"), restoreItem);
+
+// ── Online Members Message ───────────────────────────────────────────────────
+router.get("/online-message",    authorize("admin"), getOnlineMessage);
+router.put("/online-message",    authorize("admin"), upsertOnlineMessage);
+router.delete("/online-message", authorize("admin"), deleteOnlineMessage);
 
 export default router;
