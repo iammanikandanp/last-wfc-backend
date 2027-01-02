@@ -7,7 +7,10 @@ const registerSchema = new mongoose.Schema({
   emails: { type: String, },
 
   height: { type: Number,  },
+  heightUnit: { type: String, enum: ["cm", "m", "ft", "in"], default: "cm" },
   weight: { type: Number,   },
+  weightUnit: { type: String, enum: ["kg", "lbs", "g"], default: "kg" },
+  measurementUnit: { type: String, enum: ["cm", "in"], default: "cm" },
   startDate: { type: Date,   },
 endDate: { type: Date,   },
 
@@ -16,6 +19,9 @@ endDate: { type: Date,   },
   hip: { type: String }, 
   neck: { type: String }, 
   waist: { type: String }, 
+  chest: { type: String, default: "" },
+  arm: { type: String, default: "" },
+  thigh: { type: String, default: "" },
   bloodPressure: { type: String }, 
   sugarLevel: { type: String }, 
 images: {

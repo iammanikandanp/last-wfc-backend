@@ -31,14 +31,20 @@ const normalizeBatch = (val, mode) => {
   return matched ? { valid: true, value: matched } : { valid: false, value: "" };
 };
 
+const normalizeUnit = (val, allowed, fallback) => {
+  const clean = String(val || "").trim().toLowerCase();
+  return allowed.includes(clean) ? clean : fallback;
+};
+
 // ── Register ──────────────────────────────────────────────────────────────────
 export const register = async (req, res) => {
   try {
     const {
       name, age, gender, emails, height, weight, bmi, bloodGroup,
+      heightUnit = "cm", weightUnit = "kg", measurementUnit = "cm",
       issues, description = "", profession, phone, address, pincode,
       packages, duration, services, startDate, endDate,
-      bodyFat, waist, neck, hip,
+      bodyFat, waist, neck, hip, chest = "", arm = "", thigh = "",
       sugarLevel, bloodPressure, attendanceId = "",
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
       goal = "",
@@ -113,15 +119,22 @@ export const register = async (req, res) => {
       ? computeMembershipStatus(startDate, endDate)
       : "new";
 
+    const resolvedHeightUnit = normalizeUnit(heightUnit, ["cm", "m", "ft", "in"], "cm");
+    const resolvedWeightUnit = normalizeUnit(weightUnit, ["kg", "lbs", "g"], "kg");
+    const resolvedMeasurementUnit = normalizeUnit(measurementUnit, ["cm", "in"], "cm");
+
     const newUser = new Registration({
       name, age: resolvedAge, gender, emails, height, weight, bmi, bloodGroup,
+      heightUnit: resolvedHeightUnit,
+      weightUnit: resolvedWeightUnit,
+      measurementUnit: resolvedMeasurementUnit,
       issues, description, profession, phone, address, pincode,
       packages: packages || "",
       duration: duration || "",
       services,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
-      bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
+      bodyFat, waist, neck, hip, chest, arm, thigh, sugarLevel, bloodPressure,
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,
       statusLevel,
@@ -151,7 +164,7 @@ export const register = async (req, res) => {
     }
 
     // Auto-create initial MemberProgress record
-    if (height || weight || bodyFat || bmi || waist || neck || hip) {
+    if (height || weight || bodyFat || bmi || waist || neck || hip || chest || arm || thigh) {
       await MemberProgress.create({
         registration: savedUser._id,
         date: new Date(startDate || Date.now()),
@@ -160,6 +173,9 @@ export const register = async (req, res) => {
         waist: waist ? Number(waist) : undefined,
         hip: hip ? Number(hip) : undefined,
         neck: neck ? Number(neck) : undefined,
+        chest: chest ? Number(chest) : undefined,
+        arm: arm ? Number(arm) : undefined,
+        thigh: thigh ? Number(thigh) : undefined,
         bodyFat: bodyFat ? Number(bodyFat) : undefined,
         bmi: bmi ? Number(bmi) : undefined,
         notes: "Initial measurements at registration",
@@ -263,9 +279,10 @@ export const updatereg = async (req, res) => {
     // req.body is parsed by multer — all form fields arrive as strings
     const {
       name, age, gender, emails, height, weight, bmi, bloodGroup,
+      heightUnit, weightUnit, measurementUnit,
       issues, description = "", profession, phone, address, pincode,
       packages, duration, services, startDate, endDate,
-      bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
+      bodyFat, waist, neck, hip, chest, arm, thigh, sugarLevel, bloodPressure,
       attendanceId = "",
       personalTraining = "", customWorkout = "", customDiet = "", rehabTherapy = "",
       goal, membershipMode, batch, isTop10, dateOfBirth,
@@ -365,6 +382,15 @@ export const updatereg = async (req, res) => {
 
     const updateData = {
       name, age: resolvedAge, gender, emails, height, weight, bmi, bloodGroup,
+      heightUnit: heightUnit !== undefined
+        ? normalizeUnit(heightUnit, ["cm", "m", "ft", "in"], existing.heightUnit || "cm")
+        : (existing.heightUnit || "cm"),
+      weightUnit: weightUnit !== undefined
+        ? normalizeUnit(weightUnit, ["kg", "lbs", "g"], existing.weightUnit || "kg")
+        : (existing.weightUnit || "kg"),
+      measurementUnit: measurementUnit !== undefined
+        ? normalizeUnit(measurementUnit, ["cm", "in"], existing.measurementUnit || "cm")
+        : (existing.measurementUnit || "cm"),
       issues, description, profession,
       phone: finalPhone,
       address: finalAddress,
@@ -374,7 +400,11 @@ export const updatereg = async (req, res) => {
       services: services !== undefined ? services : existing.services,
       startDate: startDate !== undefined ? (startDate || undefined) : existing.startDate,
       endDate: endDate !== undefined ? (endDate || undefined) : existing.endDate,
-      bodyFat, waist, neck, hip, sugarLevel, bloodPressure,
+      bodyFat, waist, neck, hip,
+      chest: chest !== undefined ? chest : (existing.chest || ""),
+      arm: arm !== undefined ? arm : (existing.arm || ""),
+      thigh: thigh !== undefined ? thigh : (existing.thigh || ""),
+      sugarLevel, bloodPressure,
       attendanceId,
       personalTraining, customWorkout, customDiet, rehabTherapy,
       statusLevel, goal: goal !== undefined ? goal : existing.goal,

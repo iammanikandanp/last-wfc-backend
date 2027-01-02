@@ -41,6 +41,9 @@ export const createProgressRecord = async (req, res) => {
         ...(latestRecord.waist ? { waist: latestRecord.waist } : {}),
         ...(latestRecord.hip ? { hip: latestRecord.hip } : {}),
         ...(latestRecord.neck ? { neck: latestRecord.neck } : {}),
+        ...(latestRecord.chest ? { chest: latestRecord.chest } : {}),
+        ...(latestRecord.arm ? { arm: latestRecord.arm } : {}),
+        ...(latestRecord.thigh ? { thigh: latestRecord.thigh } : {}),
         ...(latestRecord.bodyFat ? { bodyFat: latestRecord.bodyFat } : {}),
         ...(latestRecord.bmi ? { bmi: latestRecord.bmi } : {}),
       });
